@@ -10,8 +10,16 @@ use futures_util::StreamExt;
 
 use super::{
     Coverage, Deadline, Discovery, Failure, Health, Inventory, InventoryReader, Issue, Memory, Provider, ProviderError,
-    Repository, RepositoryKey, RepositorySnapshot, Run, Selection, SourceState, Time, kind_text, matches_branch_scope,
+    Repository, RepositoryKey, RepositorySnapshot, Run, RunPage, Selection, SourceState, Time, kind_text, matches_branch_scope,
 };
+
+/// Whether a failed run listing says that the repository has no Actions at all. Forgejo answers
+/// 404 to the runs of a repository whose Actions unit is off (the mirrors and imports of an
+/// instance): nothing ever ran there and nothing can, which is an empty history, not a failed
+/// read. A later page never starts a history, and GitHub answers an empty page instead.
+fn without_actions(provider: &str, page: i64, failure: &ProviderError) -> bool {
+    provider == "forgejo" && page == 1 && failure.kind == "not_found"
+}
 
 const REPOSITORY_CONCURRENCY: usize = 4;
 
@@ -270,6 +278,7 @@ impl Coordinator {
 
         let mut collected: HashMap<String, Run> = HashMap::new();
         let mut coverage = Coverage::default();
+        let mut no_actions = false;
         for page in 1..=self.settings.history_pages {
             if expired() {
                 return self.fail(source, repository, prior, now, &Failure::TimedOut);
@@ -279,6 +288,10 @@ impl Coordinator {
             }
             let runs = match provider.list_runs(repository, page, deadline).await {
                 Ok(runs) => runs,
+                Err(Failure::Provider(ref failure)) if without_actions(&source.settings.provider, page, failure) => {
+                    no_actions = true;
+                    RunPage { runs: Vec::new(), next: false }
+                }
                 Err(failure) => return self.fail(source, repository, prior, now, &failure),
             };
             let mut bridge = false;
@@ -394,7 +407,7 @@ impl Coordinator {
             run.started_at = timed.started_at;
             run.finished_at = timed.finished_at;
         }
-        if retained.is_empty() {
+        if retained.is_empty() && !no_actions {
             issues.push(Issue::new(
                 &repository.full_name,
                 "no_observed_runs",
