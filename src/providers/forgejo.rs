@@ -11,6 +11,7 @@ use crate::ci::{
 use crate::url::Values;
 
 const PAGE_SIZE: i64 = 50;
+const MAX_RUNNER_PAGES: i64 = 10;
 
 pub struct Forgejo {
     transport: Transport,
@@ -46,6 +47,57 @@ struct RunResponse {
 struct RunsResponse {
     workflow_runs: Option<Vec<RunResponse>>,
     total_count: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RunnerResponse {
+    id: Number,
+    #[serde(deserialize_with = "lenient")]
+    name: String,
+    #[serde(deserialize_with = "lenient")]
+    status: String,
+    #[serde(deserialize_with = "lenient")]
+    labels: Vec<String>,
+    #[serde(deserialize_with = "lenient")]
+    version: String,
+}
+
+/// The endpoint a runner scope reads: the instance's own runners for `global:` (Forgejo reads
+/// them for its administrators only), an organization's or a repository's otherwise.
+fn runners_path(target: &RunnerTarget) -> Result<String, ProviderError> {
+    let invalid = || error("invalid_data", "Invalid runner scope");
+    match (target.org.is_empty(), target.repo.is_empty()) {
+        (true, true) => Ok("/admin/actions/runners".to_owned()),
+        (false, true) => Ok(format!("/orgs/{}/actions/runners", segment(&target.org)?)),
+        (true, false) => {
+            let (owner, name) = target.repo.split_once('/').ok_or_else(invalid)?;
+            let path = repo_path(&Repository {
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+                ..Repository::default()
+            })?;
+            Ok(format!("{path}/actions/runners"))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// Forgejo names a runner's state idle, active (a job is running) or offline; its labels are
+/// plain strings and it sends no operating system.
+fn normalize_runner(found: RunnerResponse) -> Result<Runner, ProviderError> {
+    let Some(id) = found.id.identity() else {
+        return Err(error("invalid_data", "Provider runner identity was invalid"));
+    };
+    Ok(Runner {
+        id: id.to_owned(),
+        name: found.name,
+        os: String::new(),
+        busy: found.status == "active",
+        status: found.status,
+        labels: found.labels,
+        version: found.version,
+    })
 }
 
 /// A run's normalized state and whether it is final.
@@ -150,6 +202,41 @@ impl Forgejo {
 
         Ok(normalize(repository, found)?)
     }
+
+    /// Every runner the scope names. A list that cannot be read to its end fails rather than
+    /// passing for complete.
+    async fn runners(&self, target: &RunnerTarget, deadline: Deadline) -> Result<Vec<Runner>, Failure> {
+        let base = runners_path(target)?;
+        // The instance endpoint answers with every runner visible to the token unless it is
+        // told otherwise; the org and repo endpoints answer with the runners they own. The
+        // parameter is always sent, so a changed server default reads as the scope's own.
+        let visible = target.org.is_empty() && target.repo.is_empty();
+        let mut runners = Vec::new();
+        let mut number = 1;
+        loop {
+            if number > MAX_RUNNER_PAGES {
+                return Err(error("invalid_data", "Provider runner list was incomplete").into());
+            }
+            let mut query = page_query("forgejo", number, PAGE_SIZE);
+            query.insert(
+                "visible".to_owned(),
+                vec![if visible { "true".to_owned() } else { "false".to_owned() }],
+            );
+            let next = self.transport.endpoint(&base, &query)?;
+            let (found, page) = self.transport.get::<Vec<RunnerResponse>>(&next, deadline).await?;
+            let count = i64::try_from(found.len()).unwrap_or(i64::MAX);
+            for entry in found {
+                runners.push(normalize_runner(entry)?);
+            }
+            if !self.transport.has_next(&page, number, PAGE_SIZE, count, -1)? {
+                break;
+            }
+            number += 1;
+        }
+        runners.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+
+        Ok(runners)
+    }
 }
 
 impl Provider for Forgejo {
@@ -198,8 +285,13 @@ impl Provider for Forgejo {
         Box::pin(async move { (run.clone(), None) })
     }
 
-    /// Forgejo runners are not read.
-    fn list_runners<'a>(&'a self, _: &'a RunnerTarget, _: Deadline) -> Pending<'a, Result<Vec<Runner>, Failure>> {
-        Box::pin(async { Err(error("invalid_data", "Invalid runner scope").into()) })
+    /// The runners of a scope: the instance's own for `global:`, an organization's or a
+    /// repository's otherwise.
+    fn list_runners<'a>(
+        &'a self,
+        target: &'a RunnerTarget,
+        deadline: Deadline,
+    ) -> Pending<'a, Result<Vec<Runner>, Failure>> {
+        Box::pin(self.runners(target, deadline))
     }
 }

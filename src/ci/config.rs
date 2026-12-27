@@ -87,9 +87,9 @@ pub struct Source {
     pub repos: Vec<String>,
 }
 
-/// One organization or repository whose self-hosted runners are read through a GitHub source.
-/// A token reference here is used instead of the source's, so runners can be read with a
-/// credential of their own.
+/// One scope whose self-hosted runners are read through a source: an organization, a
+/// repository, or (Forgejo only) the instance itself. A token reference here is used instead
+/// of the source's, so runners can be read with a credential of their own.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RunnerScope {
@@ -257,15 +257,19 @@ impl Config {
         let mut seen = HashSet::new();
         for (index, runner) in self.runners.iter().enumerate() {
             let label = format!("runners[{index}]");
-            match providers.get(&runner.source.trim().to_lowercase()) {
+            let provider = match providers.get(&runner.source.trim().to_lowercase()) {
                 None => return invalid(format!("{label}.source must name a configured source")),
-                Some(provider) if *provider != "github" => {
-                    return invalid(format!("{label}.source must be a github source"));
-                }
-                Some(_) => {}
-            }
+                Some(provider) => *provider,
+            };
             if parse_runner_scope(&runner.scope).is_none() {
-                return invalid(format!("{label}.scope must be org:<name> or repo:<owner>/<name>"));
+                return invalid(format!(
+                    "{label}.scope must be org:<name>, repo:<owner>/<name> or global:"
+                ));
+            }
+            // Instance-level runners exist on Forgejo alone: GitHub reads the runners of an
+            // organization or a repository.
+            if runner.scope.starts_with("global:") && provider != "forgejo" {
+                return invalid(format!("{label}.scope global: needs a forgejo source"));
             }
             let key = format!("{}|{}", runner.source.to_lowercase(), runner.scope.to_lowercase());
             if !seen.insert(key) {

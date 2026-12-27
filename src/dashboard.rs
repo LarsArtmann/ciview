@@ -42,7 +42,6 @@ impl Dashboard {
     /// name. Nothing is requested from a provider until collection starts.
     pub fn from_config(config: &Config, http: &Http, env: &dyn Fn(&str) -> Option<String>) -> Result<Self, Invalid> {
         let mut providers: HashMap<&str, Arc<dyn Provider>> = HashMap::new();
-        let mut github: HashMap<&str, Arc<Github>> = HashMap::new();
         let mut sources = Vec::with_capacity(config.sources.len());
         for source in &config.sources {
             let token = resolve_token(&source.name, &source.token_env, &source.token_file, env)?;
@@ -50,9 +49,7 @@ impl Dashboard {
                 let Ok(client) = Github::new(&source.name, &source.base_url, &token, http) else {
                     return unconfigured("source provider");
                 };
-                let client = Arc::new(client);
-                github.insert(&source.name, client.clone());
-                client
+                Arc::new(client)
             } else {
                 let Ok(client) = Forgejo::new(&source.name, &source.base_url, &token, http) else {
                     return unconfigured("source provider");
@@ -95,7 +92,7 @@ impl Dashboard {
             &settings.branch,
             i64::try_from(settings.refresh.as_secs()).unwrap_or(i64::MAX),
         );
-        let collector = runner_collector(config, &github, http, env)?.map(Arc::new);
+        let collector = runner_collector(config, &providers, http, env)?.map(Arc::new);
         if let Some(collector) = &collector {
             overview = overview.with_runners(collector.clone());
         }
@@ -142,11 +139,12 @@ impl Dashboard {
     }
 }
 
-/// The runner collector, or nothing when no runner scopes are configured. A scope with its
-/// own token reference gets a client of its own; the others use their source's.
+/// The runner collector, or nothing when no runner scopes are configured. A scope reads
+/// through the client of its source, of whatever kind that source names; one with its own
+/// token reference gets a client of its own.
 fn runner_collector(
     config: &Config,
-    github: &HashMap<&str, Arc<Github>>,
+    providers: &HashMap<&str, Arc<dyn Provider>>,
     http: &Http,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<Collector>, Invalid> {
@@ -159,16 +157,22 @@ fn runner_collector(
             return unconfigured("runner scope");
         };
         let provider: Arc<dyn Provider> = if runner.token_env.is_empty() && runner.token_file.is_empty() {
-            match github.get(runner.source.as_str()) {
+            match providers.get(runner.source.as_str()) {
                 Some(provider) => provider.clone(),
                 None => return unconfigured("runner scope"),
             }
         } else {
             let token = resolve_token(&runner.scope, &runner.token_env, &runner.token_file, env)?;
             let source = config.sources.iter().rev().find(|source| source.name == runner.source);
-            let (name, base) = source.map_or(("", ""), |source| (source.name.as_str(), source.base_url.as_str()));
-            match Github::new(name, base, &token, http) {
-                Ok(provider) => Arc::new(provider),
+            let (name, base, kind) = source.map_or(("", "", ""), |source| {
+                (source.name.as_str(), source.base_url.as_str(), source.provider.as_str())
+            });
+            let client = match kind {
+                "github" => Github::new(name, base, &token, http).map(|client| Arc::new(client) as Arc<dyn Provider>),
+                _ => Forgejo::new(name, base, &token, http).map(|client| Arc::new(client) as Arc<dyn Provider>),
+            };
+            match client {
+                Ok(provider) => provider,
                 Err(_) => return unconfigured("runner scope"),
             }
         };

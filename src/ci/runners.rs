@@ -9,10 +9,12 @@ fn valid_part(part: &str) -> bool {
         && !part.contains("..")
 }
 
-/// A runner scope: `org:<name>` or `repo:<owner>/<name>`.
+/// A runner scope: `org:<name>`, `repo:<owner>/<name>` or `global:` (the instance's own
+/// runners, which Forgejo reads for its administrators only).
 pub fn parse_runner_scope(raw: &str) -> Option<RunnerTarget> {
     let (kind, value) = raw.split_once(':')?;
     match kind {
+        "global" if value.is_empty() => Some(RunnerTarget::default()),
         "org" if valid_part(value) => Some(RunnerTarget {
             org: value.to_owned(),
             repo: String::new(),
