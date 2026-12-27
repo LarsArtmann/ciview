@@ -35,6 +35,9 @@ struct Found {
     fork: bool,
     #[serde(deserialize_with = "lenient")]
     archived: bool,
+    /// Forgejo says whether the Actions unit of a repository is on; GitHub sends no such field.
+    #[serde(deserialize_with = "lenient")]
+    has_actions: Option<bool>,
 }
 
 /// A failure the provider asked the whole source to wait out.
@@ -114,8 +117,16 @@ impl Transport {
         })
     }
 
-    fn add(&self, collected: &mut Collected, found: &Found, selection: &str) {
+    fn add(&self, collected: &mut Collected, found: &Found, selection: &str, explicit: bool) {
         if found.fork || found.archived {
+            return;
+        }
+        // A listed Forgejo repository whose Actions unit is off can hold no run, and every
+        // pass would ask its workflow directories and its runs to learn that (the mirrors of
+        // an instance: four requests per repository per pass). It is left out here and
+        // returns at the next discovery once its unit is on. A repository named in `repos`
+        // stays, whatever its units say.
+        if !explicit && self.provider == "forgejo" && found.has_actions == Some(false) {
             return;
         }
         match self.repository(found) {
@@ -176,7 +187,7 @@ impl Transport {
             for item in &items {
                 let selection = selection_for.map_or_else(|| selections[0].clone(), |choose| choose(item));
                 if !selection.is_empty() {
-                    self.add(collected, item, &selection);
+                    self.add(collected, item, &selection, false);
                 }
             }
             let count = i64::try_from(items.len()).unwrap_or(i64::MAX);
@@ -314,7 +325,7 @@ impl Transport {
                 }
             };
             match self.get::<Found>(&target, deadline).await {
-                Ok((found, _)) => self.add(&mut collected, &found, selection),
+                Ok((found, _)) => self.add(&mut collected, &found, selection, true),
                 Err(failure) => {
                     collected.issue(selection, &failure);
                     if cooldown(&failure) {
