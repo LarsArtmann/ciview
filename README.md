@@ -215,3 +215,16 @@ Build the container image and check it end to end against a fake provider API:
 ```zsh
 just smoke
 ```
+
+## Fork notes
+
+This is a maintained fork of [danielfrg/ciview](https://github.com/danielfrg/ciview)
+(archived upstream, Apache-2.0), carrying the Forgejo-specific changes of the
+[SystemNix](https://github.com/LarsArtmann/SystemNix) instance:
+
+- a Forgejo 404 on the first runs page reads as no runs, not as a failed read;
+- discovery leaves out repositories whose Actions unit is off;
+- the `[[runners]]` scope reads the runners of a Forgejo source: the instance's
+  own (`global:`), an organization's, or a repository's.
+
+Upstream takes no changes; fixes land here.
