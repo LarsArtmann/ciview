@@ -84,7 +84,9 @@ fn runners_path(target: &RunnerTarget) -> Result<String, ProviderError> {
 }
 
 /// Forgejo names a runner's state idle, active (a job is running) or offline; its labels are
-/// plain strings and it sends no operating system.
+/// plain strings and it sends no operating system. The API contract of the overview admits
+/// online and offline only, so the forge's vocabulary is mapped onto it: idle and active are
+/// online, and busy carries whether a job is running.
 fn normalize_runner(found: RunnerResponse) -> Result<Runner, ProviderError> {
     let Some(id) = found.id.identity() else {
         return Err(error("invalid_data", "Provider runner identity was invalid"));
@@ -94,7 +96,11 @@ fn normalize_runner(found: RunnerResponse) -> Result<Runner, ProviderError> {
         name: found.name,
         os: String::new(),
         busy: found.status == "active",
-        status: found.status,
+        status: if found.status == "offline" {
+            "offline".to_string()
+        } else {
+            "online".to_string()
+        },
         labels: found.labels,
         version: found.version,
     })

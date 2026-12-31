@@ -1,7 +1,9 @@
 //! The runners of a Forgejo instance: a `global:` scope reads the endpoint of the
 //! administrators with the source's own client, and a runner the forge names active is a busy
-//! one. A refusal of the forge leaves the scope without runners and says why, and a `global:`
-//! scope is refused on a source that cannot read instance runners.
+//! one. The forge's state vocabulary (idle, active, offline) is mapped onto the overview's
+//! contract of online and offline, which is what the page's reader validates, with busy
+//! carrying whether a job is running. A refusal of the forge leaves the scope without runners
+//! and says why, and a `global:` scope is refused on a source that cannot read instance runners.
 
 mod common;
 
@@ -40,7 +42,12 @@ async fn a_global_scope_reads_the_instance_runners() {
         {
             "path": "/api/v1/admin/actions/runners",
             "status": 200,
-            "body": format!("[{}, {}]", runner(1, "evo-x2", "idle"), runner(2, "broadwell", "active")),
+            "body": format!(
+                "[{},{},{}]",
+                runner(1, "evo-x2", "idle"),
+                runner(2, "broadwell", "active"),
+                runner(3, "third", "offline")
+            ),
         },
     ]));
     dashboard.refresh().await;
@@ -50,12 +57,12 @@ async fn a_global_scope_reads_the_instance_runners() {
     let scope = &overview.runners[0];
     assert_eq!(scope.scope, "global:");
     assert_eq!(scope.state, "healthy", "{scope:?}");
-    assert_eq!(scope.runners.len(), 2, "{scope:?}");
+    assert_eq!(scope.runners.len(), 3, "{scope:?}");
 
     let busy = &scope.runners[0];
     assert_eq!(busy.name, "broadwell");
     assert!(busy.busy, "a runner the forge names active is busy: {busy:?}");
-    assert_eq!(busy.status, "active");
+    assert_eq!(busy.status, "online", "{busy:?}");
     assert_eq!(busy.id, "2");
     assert_eq!(busy.labels, ["native:host"]);
     assert_eq!(busy.version, "6.3.1");
@@ -63,8 +70,12 @@ async fn a_global_scope_reads_the_instance_runners() {
     let idle = &scope.runners[1];
     assert_eq!(idle.name, "evo-x2");
     assert!(!idle.busy);
-    assert_eq!(idle.status, "idle");
+    assert_eq!(idle.status, "online", "idle of the forge reads online: {idle:?}");
     assert!(idle.os.is_empty(), "Forgejo sends no operating system");
+
+    let offline = &scope.runners[2];
+    assert_eq!(offline.status, "offline", "{offline:?}");
+    assert!(!offline.busy);
 
     let asked = upstream.take();
     let call = asked
